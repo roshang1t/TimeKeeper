@@ -2,7 +2,7 @@
   "expo": {
     "name": "TimeKeeper",
     "slug": "TimeKeeper",
-    "version": "2.1.1",
+    "version": "2.1.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "timekeeper",
@@ -18,8 +18,11 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.USE_EXACT_ALARM"
+      ],
       "package": "com.newArch.timekeeper",
-      "versionCode": 8
+      "versionCode": 9
     },
     "web": {
       "output": "static",
@@ -55,6 +58,14 @@
       ],
       "./plugins/with-android-build-fixes",
       "./plugins/with-widget-configure",
+      "./plugins/with-exact-alarm-compat",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#3B9EFF"
+        }
+      ],
       [
         "expo-widgets",
         {
