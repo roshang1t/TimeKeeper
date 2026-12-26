@@ -220,6 +220,8 @@ export default function Index() {
     if (!counterId) return;
     // Cleared so the same tap isn't replayed on the next launch
     Notifications.clearLastNotificationResponse();
+    // Whatever was open goes first, so Back from the counter lands on the home screen
+    if (router.canDismiss()) router.dismissAll();
     router.push({ pathname: "/details", params: { id: String(counterId) } });
   }, [lastResponse, router]);
 
