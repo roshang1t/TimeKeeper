@@ -1,4 +1,5 @@
 import { layout, radius, spacing, surfaceFor, textStyles } from "@/constants/theme";
+import { tick } from "@/services/haptics";
 import { Moment } from "@/utils/moments";
 import React, { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -71,7 +72,10 @@ export default function MomentCard({
           accessibilityRole="button"
           accessibilityLabel="Show another"
           hitSlop={8}
-          onPress={() => setDealt((n) => n + 1)}
+          onPress={() => {
+            tick();
+            setDealt((n) => n + 1);
+          }}
           style={({ pressed }) => [
             styles.shuffle,
             {

@@ -9,7 +9,8 @@ export type Confirmation = {
   message: string;
   confirmLabel: string;
   destructive?: boolean; // Deletes something: the confirm button turns red
-  onConfirm: () => void;
+  notice?: boolean; // Nothing to decide, just something to read: one button
+  onConfirm?: () => void;
 };
 
 // The app's own confirmation dialog, in place of the system alert (whose colors and
@@ -54,16 +55,18 @@ export default function ConfirmDialog({
             </Text>
           </View>
           <View style={styles.buttons}>
-            <PillButton
-              variant="option"
-              label="Cancel"
-              onPress={onClose}
-              style={styles.button}
-            />
+            {!confirmation?.notice && (
+              <PillButton
+                variant="option"
+                label="Cancel"
+                onPress={onClose}
+                style={styles.button}
+              />
+            )}
             <PillButton
               label={confirmation?.confirmLabel ?? ""}
               onPress={() => {
-                confirmation?.onConfirm();
+                confirmation?.onConfirm?.();
                 onClose();
               }}
               style={[

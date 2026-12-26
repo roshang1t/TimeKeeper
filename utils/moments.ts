@@ -1,7 +1,12 @@
 import { Counter } from "@/types/counter";
 import { bestRunMs } from "@/utils/runs";
 import { DAY_MS, MILESTONES } from "@/utils/time";
-import { differenceInCalendarDays, format, isSameDay } from "date-fns";
+import {
+  differenceInCalendarDays,
+  format,
+  intervalToDuration,
+  isSameDay,
+} from "date-fns";
 
 // --- Marks: the numbers a count-up passes that are worth noticing ---
 
@@ -140,6 +145,22 @@ function countWeekday(from: number, to: number, weekday: number): number {
   return count;
 }
 
+// "1 year, 2 months and 3 days": the calendar way of saying a long stretch.
+function spanPhrase(from: number, to: number): string {
+  const { years = 0, months = 0, days = 0 } = intervalToDuration({
+    start: from,
+    end: to,
+  });
+  const parts = [
+    years > 0 ? plural(years, "year") : "",
+    months > 0 ? plural(months, "month") : "",
+    days > 0 ? plural(days, "day") : "",
+  ].filter((part) => part !== "");
+  return parts.length > 1
+    ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`
+    : (parts[0] ?? "");
+}
+
 // "tomorrow", "on Wednesday" or "in a week", for a date up to a week ahead.
 function dayPhrase(at: number, now: number): string {
   const gap = differenceInCalendarDays(at, now);
@@ -180,6 +201,30 @@ export function momentsFor(counter: Counter, now: number): Moment[] {
     }
     if (weekends >= 1 && days <= 400) {
       add("weekends", "By the numbers", `${plural(weekends, "weekend")} to go.`);
+    }
+    if (nights >= 2) {
+      add(
+        "weekday",
+        "By the numbers",
+        `it falls on a ${format(counter.createdAt, "EEEE")}.`
+      );
+    }
+    // Monday to Friday, which is what a deadline is really measured in
+    const working =
+      nights - weekends - countWeekday(now, counter.createdAt, 0);
+    if (working >= 1 && nights >= 3 && days <= 400) {
+      add(
+        "working",
+        "By the numbers",
+        `${plural(working, "working day")} to go.`
+      );
+    }
+    if (days >= 60) {
+      add(
+        "span",
+        "By the numbers",
+        `${spanPhrase(now, counter.createdAt)} to go.`
+      );
     }
     if (counter.startedAt && counter.startedAt < now) {
       const percent = Math.round(
@@ -251,8 +296,8 @@ export function momentsFor(counter: Counter, now: number): Moment[] {
       `${plural(countWeekday(counter.createdAt, now, 6), "weekend")} so far.`
     );
   }
-  if (days >= 365) {
-    add("years", "By the numbers", `${(days / 365.25).toFixed(1)} years.`);
+  if (days >= 60) {
+    add("span", "By the numbers", `${spanPhrase(counter.createdAt, now)}.`);
   }
   return moments;
 }

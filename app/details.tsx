@@ -4,6 +4,7 @@ import DotGrid from "@/components/dot.grid";
 import EditModal from "@/components/edit.modal";
 import MomentCard from "@/components/moment.card";
 import PillButton from "@/components/pill.button";
+import ShareCard from "@/components/share.card";
 import {
   colorFor,
   layout,
@@ -14,6 +15,7 @@ import {
   tint,
 } from "@/constants/theme";
 import { useCounterContext } from "@/context/counterContext";
+import { success } from "@/services/haptics";
 import { REMINDER_OPTIONS } from "@/services/notifications";
 import { formatNumber, momentsFor, orderForDay } from "@/utils/moments";
 import { bestRunMs, restartUpdates, runLabel, runLength } from "@/utils/runs";
@@ -29,6 +31,7 @@ import {
 } from "@/utils/time";
 import { format } from "date-fns";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
@@ -38,8 +41,46 @@ import {
   Text,
   View,
 } from "react-native";
+import {
+  Directions,
+  Gesture,
+  GestureDetector,
+} from "react-native-gesture-handler";
 import { Icon, useTheme } from "react-native-paper";
+import { runOnJS } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { captureRef } from "react-native-view-shot";
+
+// A round button in the top bar; `active` fills it (the counter is on the widget).
+function RoundButton({
+  icon,
+  label,
+  onPress,
+  active = false,
+}: {
+  icon: string;
+  label: string;
+  onPress: () => void;
+  active?: boolean;
+}) {
+  const s = surfaceFor(useTheme().dark);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.roundButton,
+        {
+          borderColor: s.border,
+          backgroundColor: active ? s.inverse : pressed ? s.chip : s.card,
+        },
+      ]}
+    >
+      <Icon source={icon} size={20} color={active ? s.onInverse : s.text} />
+    </Pressable>
+  );
+}
 
 export default function Details() {
   const router = useRouter();
@@ -62,10 +103,11 @@ export default function Details() {
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   // Shows another counter in place, so moving on doesn't stack screens
-  const showCounter = (nextId: string) => {
-    router.setParams({ id: nextId });
+  const showCounter = (nextId: string) => router.setParams({ id: nextId });
+  // Each counter starts at the top of its page
+  useEffect(() => {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
-  };
+  }, [id]);
 
   // A counter created from this screen is shown once it has reached the context
   const [createdId, setCreatedId] = useState<string | null>(null);
@@ -77,7 +119,6 @@ export default function Details() {
     if (shownCreatedId.current === createdId) return; // only the first time
     shownCreatedId.current = createdId;
     router.setParams({ id: createdId });
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [createdIsReady, createdId, router]);
 
   // Facts read fine a minute stale, so they skip the per-second tick
@@ -86,6 +127,29 @@ export default function Details() {
     () => (counter ? orderForDay(momentsFor(counter, minute), minute) : []),
     [counter, minute]
   );
+
+  // Opening a counter on a day it reaches something gets a buzz, once per counter
+  const reachedToday = facts.find((fact) => fact.big);
+  const buzzedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!reachedToday || buzzedFor.current === id) return;
+    buzzedFor.current = id;
+    success();
+  }, [reachedToday, id]);
+
+  // The off-screen card that gets captured as the picture to share
+  const shareRef = useRef<React.ComponentRef<typeof View>>(null);
+  const shareCounter = async () => {
+    try {
+      const uri = await captureRef(shareRef, { format: "png", quality: 1 });
+      await Sharing.shareAsync(uri, {
+        mimeType: "image/png",
+        dialogTitle: "Share counter",
+      });
+    } catch (e) {
+      console.error("Failed to share the counter", e);
+    }
+  };
 
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 1000);
@@ -157,34 +221,49 @@ export default function Details() {
   const following =
     active[(active.findIndex((c) => c.id === counter.id) + 1) % active.length];
   const nextCounter = following?.id === counter.id ? undefined : following;
+
+  // Swiping sideways steps through the active counters, wrapping at either end
+  const stepCounter = (direction: 1 | -1) => {
+    if (active.length === 0) return;
+    const index = active.findIndex((c) => c.id === counter.id);
+    const from = index === -1 && direction === -1 ? 0 : index;
+    const target =
+      active[(from + direction + active.length) % active.length];
+    if (target.id !== counter.id) showCounter(target.id);
+  };
+  const swipe = Gesture.Simultaneous(
+    Gesture.Fling()
+      .direction(Directions.LEFT)
+      .onStart(() => {
+        runOnJS(stepCounter)(1);
+      }),
+    Gesture.Fling()
+      .direction(Directions.RIGHT)
+      .onStart(() => {
+        runOnJS(stepCounter)(-1);
+      })
+  );
   const nextValue = nextCounter
     ? formatCounterValue(nextCounter, now)
     : undefined;
 
-  const roundButton = (
-    icon: string,
-    label: string,
-    onPress: () => void,
-    active = false
-  ) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.roundButton,
-        {
-          borderColor: s.border,
-          backgroundColor: active ? s.inverse : pressed ? s.chip : s.card,
-        },
-      ]}
-    >
-      <Icon source={icon} size={20} color={active ? s.onInverse : s.text} />
-    </Pressable>
-  );
-
   return (
     <View style={[styles.container, { backgroundColor: s.background }]}>
+      <View
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={styles.offscreen}
+      >
+        <ShareCard
+          ref={shareRef}
+          counter={counter}
+          now={now}
+          fact={reachedToday?.fact}
+        />
+      </View>
+
+      <GestureDetector gesture={swipe}>
       <ScrollView
         ref={scrollRef}
         showsVerticalScrollIndicator={false}
@@ -197,20 +276,33 @@ export default function Details() {
         ]}
       >
         <View style={styles.topBar}>
-          {roundButton("arrow-left", "Back", () => router.back())}
+          <RoundButton
+            icon="arrow-left"
+            label="Back"
+            onPress={() => router.back()}
+          />
           {!counter.completed && (
             <View style={styles.topActions}>
-              {Platform.OS === "android" &&
-                !counter.isArchived &&
-                roundButton(
-                  isOnWidget ? "widgets" : "widgets-outline",
-                  isOnWidget ? "Remove from widget" : "Show on widget",
-                  () => setWidgetCounterId(isOnWidget ? null : counter.id),
-                  isOnWidget
-                )}
-              {roundButton("pencil-outline", "Edit counter", () =>
-                setIsVisible(true)
+              <RoundButton
+                icon="share-variant-outline"
+                label="Share"
+                onPress={shareCounter}
+              />
+              {Platform.OS === "android" && !counter.isArchived && (
+                <RoundButton
+                  icon={isOnWidget ? "widgets" : "widgets-outline"}
+                  label={isOnWidget ? "Remove from widget" : "Show on widget"}
+                  onPress={() =>
+                    setWidgetCounterId(isOnWidget ? null : counter.id)
+                  }
+                  active={isOnWidget}
+                />
               )}
+              <RoundButton
+                icon="pencil-outline"
+                label="Edit counter"
+                onPress={() => setIsVisible(true)}
+              />
             </View>
           )}
         </View>
@@ -468,6 +560,7 @@ export default function Details() {
           />
         )}
       </ScrollView>
+      </GestureDetector>
 
       <ConfirmDialog
         confirmation={confirmation}
@@ -492,6 +585,12 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: layout.gutter,
     gap: spacing.xl,
+  },
+  // Laid out but out of view: it only exists to be captured
+  offscreen: {
+    position: "absolute",
+    left: -10000,
+    top: 0,
   },
   topBar: {
     flexDirection: "row",

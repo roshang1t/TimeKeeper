@@ -14,6 +14,7 @@ import {
 } from "@/constants/theme";
 import { useCounterContext } from "@/context/counterContext";
 import { useThemeContext } from "@/context/ThemeContext";
+import { tick } from "@/services/haptics";
 import { NEW_COUNTER_REMINDERS } from "@/services/notifications";
 import { Counter } from "@/types/counter";
 import { dailyMoments, formatNumber, timeStats } from "@/utils/moments";
@@ -24,7 +25,6 @@ import {
   suggestionsFor,
 } from "@/utils/suggestions";
 import { DAY_MS } from "@/utils/time";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { format } from "date-fns";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Notifications from "expo-notifications";
@@ -50,7 +50,6 @@ import { Icon, Snackbar, useTheme } from "react-native-paper";
 import { runOnJS } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-type themeModeType = "light" | "dark" | "system";
 type Filter = "all" | "upcoming" | "since" | "archive";
 
 const FILTERS: Filter[] = ["all", "upcoming", "since", "archive"];
@@ -99,7 +98,7 @@ const EMPTY_STATES: Record<
 };
 
 export default function Index() {
-  const { themeMode, toggleTheme, setTheme } = useThemeContext();
+  const { themeMode, toggleTheme } = useThemeContext();
   const theme = useTheme(); // Access theme colors
   const s = surfaceFor(theme.dark);
   const insets = useSafeAreaInsets();
@@ -161,14 +160,6 @@ export default function Index() {
   // Counters (CounterProvider) are loaded once this screen mounts
   useEffect(() => {
     SplashScreen.hideAsync();
-  }, []);
-
-  useEffect(() => {
-    const themesetter = async () => {
-      const storedTheme = await AsyncStorage.getItem("theme");
-      if (storedTheme) setTheme(storedTheme as themeModeType);
-    };
-    themesetter();
   }, []);
 
   // Tick every second while any card shows hours/minutes/seconds, otherwise every minute
@@ -282,6 +273,7 @@ export default function Index() {
         repeat: suggestion.repeat ?? "none",
       }),
     });
+    tick();
     setSnackbar({
       message: `Added "${suggestion.name}"`,
       action: { label: "Undo", onPress: () => deleteCounter(id) },
@@ -326,6 +318,7 @@ export default function Index() {
       confirmLabel: "Start over",
       onConfirm: () => {
         updateCounter(counter.id, restartUpdates(counter));
+        tick();
         setSnackbar({
           message: `"${counter.name}" started over`,
           action: {
