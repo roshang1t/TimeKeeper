@@ -6,6 +6,7 @@ import {
   updateCounterWidget,
 } from "@/services/widget";
 import { Counter } from "@/types/counter";
+import { widgetMarks } from "@/utils/moments";
 import { DEFAULT_REPEAT_DAYS } from "@/utils/repeat";
 import type { CounterListItem } from "@/widgets/CounterListWidget";
 import type { CounterWidgetProps } from "@/widgets/CounterWidget";
@@ -53,6 +54,7 @@ function listItems(
     color: colorFor(c),
     tintColor: tint(colorFor(c), 0.18),
     emoji: c.emoji ?? "",
+    marks: widgetMarks(c, Date.now(), 4),
   }));
 }
 
@@ -81,6 +83,7 @@ export default function WidgetSync() {
       color: counter ? colorFor(counter) : "",
       tintColor: counter ? tint(colorFor(counter), 0.18) : "",
       emoji: counter?.emoji ?? "",
+      marks: counter ? widgetMarks(counter, Date.now()) : [],
     };
     updateCounterWidget(props);
     updateCounterListWidget({ items: listItems(active, listWidgetFilter) });

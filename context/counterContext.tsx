@@ -4,6 +4,7 @@ import {
   ensureNotificationPermission,
   resyncAllNotifications,
   scheduleCounterNotifications,
+  wantsNotifications,
 } from "@/services/notifications";
 import { Counter, NewCounter } from "@/types/counter";
 import { nextOccurrence } from "@/utils/repeat";
@@ -41,7 +42,7 @@ export type ListWidgetFilter = "all" | "upcoming" | "since";
 
 type CounterContextType = {
   counters: Counter[];
-  addCounter: (newCounter: NewCounter) => Promise<void>;
+  addCounter: (newCounter: NewCounter) => Promise<string>; // Resolves to the new counter's ID
   updateCounter: (id: string, updates: Partial<Counter>) => Promise<void>;
   deleteCounter: (id: string) => Promise<void>;
   markCounterCompleted: (counterId: string) => void;
@@ -54,7 +55,10 @@ type CounterContextType = {
 
 const CounterContext = createContext<CounterContextType>({
   counters: [],
-  addCounter: async () => console.warn("CounterProvider not used!"),
+  addCounter: async () => {
+    console.warn("CounterProvider not used!");
+    return "";
+  },
   updateCounter: async () => console.warn("CounterProvider not used!"),
   deleteCounter: async () => console.warn("CounterProvider not used!"),
   markCounterCompleted: () => console.warn("CounterProvider not used!"),
@@ -206,6 +210,7 @@ export const CounterProvider = ({
       replaceCounter({
         ...current,
         completed: true,
+        completedAt: Date.now(),
         isArchived: true,
         notificationIds: [],
       });
@@ -247,11 +252,13 @@ export const CounterProvider = ({
       startedAt: Date.now(),
       ...newCounterData,
     };
-    if (counter.type === "countdown") {
+    // Countdowns send reminders and count-ups announce their marks; ask only if this one will
+    if (wantsNotifications(counter)) {
       await ensureNotificationPermission();
     }
     counter.notificationIds = await scheduleCounterNotifications(counter);
     setCounters((prev) => [...prev, counter]);
+    return counter.id;
   }, []);
 
   // Applies the updates and replaces the counter's scheduled reminders to match.
@@ -262,7 +269,7 @@ export const CounterProvider = ({
 
       const next: Counter = { ...current, ...updates };
       await cancelCounterNotifications(current);
-      if (next.type === "countdown" && !next.isArchived) {
+      if (wantsNotifications(next)) {
         await ensureNotificationPermission();
       }
       next.notificationIds = await scheduleCounterNotifications(next);
@@ -298,11 +305,7 @@ export const CounterProvider = ({
   const restoreBackup = useCallback(
     async (backup: Backup) => {
       const restored = backup.counters.map(normalizeCounter);
-      if (
-        restored.some(
-          (c) => c.type === "countdown" && !c.completed && !c.isArchived
-        )
-      ) {
+      if (restored.some(wantsNotifications)) {
         await ensureNotificationPermission();
       }
       const synced = await resyncAllNotifications(restored);

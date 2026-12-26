@@ -1,22 +1,37 @@
+import ConfirmDialog, { Confirmation } from "@/components/confirm.dialog";
 import CounterCard, { CardAction } from "@/components/counter.card";
+import MomentCard from "@/components/moment.card";
+import PillButton from "@/components/pill.button";
+import StatsCard from "@/components/stats.card";
+import SuggestionChips from "@/components/suggestion.chips";
 import {
   layout,
   radius,
   spacing,
   surfaceFor,
   textStyles,
+  tint,
 } from "@/constants/theme";
 import { useCounterContext } from "@/context/counterContext";
 import { useThemeContext } from "@/context/ThemeContext";
+import { NEW_COUNTER_REMINDERS } from "@/services/notifications";
 import { Counter } from "@/types/counter";
+import { dailyMoments, formatNumber, timeStats } from "@/utils/moments";
+import { restartUpdates, runLabel } from "@/utils/runs";
+import {
+  sinceCounter,
+  Suggestion,
+  suggestionsFor,
+} from "@/utils/suggestions";
 import { DAY_MS } from "@/utils/time";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { format } from "date-fns";
+import { LinearGradient } from "expo-linear-gradient";
+import * as Notifications from "expo-notifications";
 import { useRouter } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  Alert,
   FlatList,
   Platform,
   Pressable,
@@ -45,6 +60,17 @@ const FILTER_LABELS: Record<Filter, string> = {
   since: "Since",
   archive: "Archive",
 };
+
+// The type a filter shows, for its suggestions and the add screen's starting type
+const FILTER_TYPE: Partial<Record<Filter, Counter["type"]>> = {
+  upcoming: "countdown",
+  since: "countup",
+};
+
+const ADD_BUTTON_HEIGHT = 60;
+
+// Ready-made counters help fill a short list; past this many they're just in the way
+const SUGGEST_UNTIL = 3;
 
 const EMPTY_STATES: Record<
   Filter,
@@ -81,6 +107,7 @@ export default function Index() {
   const router = useRouter();
   const {
     counters,
+    addCounter,
     updateCounter,
     deleteCounter,
     markCounterCompleted,
@@ -92,8 +119,11 @@ export default function Index() {
   const [now, setNow] = useState(() => Date.now());
   const [snackbar, setSnackbar] = useState<{
     message: string;
-    undo?: () => void;
+    action?: { label: string; onPress: () => void };
   } | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [openedAt] = useState(() => Date.now());
+  const [announcedIds, setAnnouncedIds] = useState<string[]>([]);
 
   const active = counters.filter((c) => !c.isArchived);
   const byFilter: Record<Filter, Counter[]> = {
@@ -111,6 +141,22 @@ export default function Index() {
       : undefined;
   const listCounters = byFilter[filter].filter((c) => c.id !== hero?.id);
   const tileWidth = (width - layout.gutter * 2 - layout.gap) / 2;
+
+  // Facts and stats read fine a minute stale, so they skip the per-second tick
+  const minute = Math.floor(now / 60_000) * 60_000;
+  const moments = useMemo(() => {
+    if (filter === "archive") return [];
+    const type = FILTER_TYPE[filter];
+    return dailyMoments(
+      type ? counters.filter((c) => c.type === type) : counters,
+      minute
+    );
+  }, [counters, filter, minute]);
+  const stats = useMemo(() => timeStats(counters, minute), [counters, minute]);
+  const suggestions =
+    filter === "archive"
+      ? []
+      : suggestionsFor(counters, FILTER_TYPE[filter], 4);
 
   // Counters (CounterProvider) are loaded once this screen mounts
   useEffect(() => {
@@ -150,6 +196,42 @@ export default function Index() {
       .forEach((c) => markCounterCompleted(c.id));
   }, [counters, now, markCounterCompleted]);
 
+  // A countdown that finished this session moved to the archive; offer to keep counting
+  // from its date rather than let it end there.
+  const arrived = counters.find(
+    (c) =>
+      c.completed &&
+      (c.completedAt ?? 0) >= openedAt &&
+      !announcedIds.includes(c.id)
+  );
+  const notice =
+    snackbar ??
+    (arrived
+      ? {
+          message: `"${arrived.name}" reached zero`,
+          action: {
+            label: "Keep counting",
+            onPress: () => {
+              addCounter(sinceCounter(arrived));
+            },
+          },
+        }
+      : null);
+  const dismissNotice = () => {
+    if (snackbar) setSnackbar(null);
+    else if (arrived) setAnnouncedIds((ids) => [...ids, arrived.id]);
+  };
+
+  // --- Tapping a notification opens its counter ---
+  const lastResponse = Notifications.useLastNotificationResponse();
+  useEffect(() => {
+    const counterId = lastResponse?.notification.request.content.data?.counterId;
+    if (!counterId) return;
+    // Cleared so the same tap isn't replayed on the next launch
+    Notifications.clearLastNotificationResponse();
+    router.push({ pathname: "/details", params: { id: String(counterId) } });
+  }, [lastResponse, router]);
+
   // Swipe to the next/previous filter
   const stepFilter = (direction: 1 | -1) => {
     setFilter((current) => {
@@ -170,23 +252,56 @@ export default function Index() {
       runOnJS(stepFilter)(1);
     });
 
+  // Starts on the type of the filter being viewed
   const handleAdd = () => {
-    router.push("/add.modal");
+    const type = FILTER_TYPE[filter];
+    router.push({ pathname: "/add.modal", params: type ? { type } : {} });
+  };
+
+  // One tap creates the counter when its date is known; otherwise the add screen
+  // opens with the name and emoji filled in.
+  const handleSuggestion = async (suggestion: Suggestion) => {
+    if (!suggestion.date) {
+      router.push({
+        pathname: "/add.modal",
+        params: {
+          name: suggestion.name,
+          emoji: suggestion.emoji,
+          type: suggestion.type,
+        },
+      });
+      return;
+    }
+    const id = await addCounter({
+      name: suggestion.name,
+      emoji: suggestion.emoji,
+      type: suggestion.type,
+      createdAt: suggestion.date(new Date()).getTime(),
+      ...(suggestion.type === "countdown" && {
+        reminders: suggestion.reminders ?? NEW_COUNTER_REMINDERS,
+        repeat: suggestion.repeat ?? "none",
+      }),
+    });
+    setSnackbar({
+      message: `Added "${suggestion.name}"`,
+      action: { label: "Undo", onPress: () => deleteCounter(id) },
+    });
   };
 
   const handleDeleteCounter = (counter: Counter) => {
-    Alert.alert(
-      "Delete counter",
-      `Delete "${counter.name}"? This can't be undone.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: () => deleteCounter(counter.id),
-        },
-      ]
-    );
+    // Say what goes with it: a count-up's history can't be recreated by adding it again
+    const days = Math.floor((now - counter.createdAt) / DAY_MS);
+    const loss =
+      counter.type === "countup" && days >= 1
+        ? ` You'll lose ${formatNumber(days)} ${days === 1 ? "day" : "days"} of history.`
+        : "";
+    setConfirmation({
+      title: `Delete "${counter.name}"?`,
+      message: `${loss} This can't be undone.`.trim(),
+      confirmLabel: "Delete",
+      destructive: true,
+      onConfirm: () => deleteCounter(counter.id),
+    });
   };
 
   const handleArchiveToggle = (counter: Counter) => {
@@ -195,13 +310,46 @@ export default function Index() {
     updateCounter(counter.id, { isArchived: nextIsArchived });
     setSnackbar({
       message: `"${counter.name}" ${nextIsArchived ? "archived" : "restored"}`,
-      undo: () => updateCounter(counter.id, { isArchived: !nextIsArchived }),
+      action: {
+        label: "Undo",
+        onPress: () =>
+          updateCounter(counter.id, { isArchived: !nextIsArchived }),
+      },
     });
   };
+
+  // Ends a count-up's current run and starts a new one; the finished run stays in its history
+  const handleRestart = (counter: Counter) =>
+    setConfirmation({
+      title: `Start "${counter.name}" over?`,
+      message: `It counts from now again. This run of ${runLabel(now - counter.createdAt)} stays in its history.`,
+      confirmLabel: "Start over",
+      onConfirm: () => {
+        updateCounter(counter.id, restartUpdates(counter));
+        setSnackbar({
+          message: `"${counter.name}" started over`,
+          action: {
+            label: "Undo",
+            onPress: () =>
+              updateCounter(counter.id, {
+                createdAt: counter.createdAt,
+                runs: counter.runs,
+              }),
+          },
+        });
+      },
+    });
 
   const actionsFor = (counter: Counter): CardAction[] => {
     const actions: CardAction[] = [];
     if (!counter.completed) {
+      if (counter.type === "countup" && !counter.isArchived) {
+        actions.push({
+          title: "Start over",
+          icon: "restart",
+          onPress: () => handleRestart(counter),
+        });
+      }
       if (Platform.OS === "android" && !counter.isArchived) {
         const isOnWidget = widgetCounterId === counter.id;
         actions.push({
@@ -339,11 +487,21 @@ export default function Index() {
             )}
             contentContainerStyle={[
               styles.listContent,
-              { paddingBottom: insets.bottom + 104 }, // room for the add button
+              // room for the add button
+              {
+                paddingBottom:
+                  insets.bottom + ADD_BUTTON_HEIGHT + spacing.md + spacing.lg,
+              },
             ]}
             ListHeaderComponent={
               hero || listCounters.length > 0 ? (
                 <View style={styles.listHeader}>
+                  <MomentCard
+                    moments={moments}
+                    onOpen={(id) =>
+                      router.push({ pathname: "/details", params: { id } })
+                    }
+                  />
                   {hero && (
                     <CounterCard
                       counter={hero}
@@ -385,13 +543,75 @@ export default function Index() {
                   <Text style={[styles.emptyBody, { color: s.muted }]}>
                     {empty.body}
                   </Text>
+                  {/* No dead ends: an empty list always offers the next step */}
+                  {filter === "archive" ? (
+                    <PillButton
+                      size="sm"
+                      variant="option"
+                      label="Back to your counters"
+                      onPress={() => setFilter("all")}
+                      style={styles.emptyAction}
+                    />
+                  ) : (
+                    suggestions.length > 0 && (
+                      <View style={styles.emptySuggestions}>
+                        <Text style={[textStyles.label, { color: s.muted }]}>
+                          Or start with one tap
+                        </Text>
+                        <SuggestionChips
+                          centered
+                          suggestions={suggestions}
+                          onPick={handleSuggestion}
+                        />
+                      </View>
+                    )
+                  )}
                 </View>
               )
+            }
+            ListFooterComponent={
+              filter !== "archive" && (hero || listCounters.length > 0) ? (
+                <View style={styles.listFooter}>
+                  {suggestions.length > 0 &&
+                    byFilter[filter].length < SUGGEST_UNTIL && (
+                    <View style={styles.footerSection}>
+                      <Text style={[textStyles.label, { color: s.muted }]}>
+                        Count something else
+                      </Text>
+                      <SuggestionChips
+                        suggestions={suggestions.slice(0, 3)}
+                        onPick={handleSuggestion}
+                      />
+                    </View>
+                  )}
+                  {filter === "all" && (
+                    <StatsCard
+                      stats={stats}
+                      onBackup={() => router.push("/backup")}
+                    />
+                  )}
+                </View>
+              ) : undefined
             }
           />
         </View>
       </GestureDetector>
 
+      {/* The list fades out behind the add button instead of showing through around it */}
+      {filter !== "archive" && (
+        <LinearGradient
+          pointerEvents="none"
+          colors={[tint(s.background, 0), s.background]}
+          locations={[0, 0.6]}
+          style={[
+            styles.addFade,
+            {
+              height:
+                insets.bottom + ADD_BUTTON_HEIGHT + spacing.md + spacing.xl,
+            },
+          ]}
+        />
+      )}
       {filter !== "archive" && (
         <Pressable
           accessibilityRole="button"
@@ -401,25 +621,36 @@ export default function Index() {
             styles.addButton,
             {
               backgroundColor: s.inverse,
-              bottom: insets.bottom + spacing.lg,
-              transform: [{ scale: pressed ? 0.94 : 1 }],
+              bottom: insets.bottom + spacing.md,
+              transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
-          <Icon source="plus" size={28} color={s.onInverse} />
+          <Icon source="plus" size={24} color={s.onInverse} />
+          <Text style={[styles.addLabel, { color: s.onInverse }]}>
+            New counter
+          </Text>
         </Pressable>
       )}
 
+      <ConfirmDialog
+        confirmation={confirmation}
+        onClose={() => setConfirmation(null)}
+      />
+
       <Snackbar
-        visible={snackbar !== null}
-        onDismiss={() => setSnackbar(null)}
+        visible={notice !== null}
+        onDismiss={dismissNotice}
         duration={4000}
-        action={
-          snackbar?.undo ? { label: "Undo", onPress: snackbar.undo } : undefined
-        }
-        wrapperStyle={{ bottom: insets.bottom }}
+        action={notice?.action}
+        wrapperStyle={{
+          // Sits above the add button rather than over it
+          bottom:
+            insets.bottom +
+            (filter === "archive" ? 0 : ADD_BUTTON_HEIGHT + spacing.md),
+        }}
       >
-        {snackbar?.message}
+        {notice?.message}
       </Snackbar>
     </View>
   );
@@ -511,13 +742,42 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     textAlign: "center",
   },
+  emptyAction: {
+    marginTop: spacing.md,
+  },
+  emptySuggestions: {
+    alignItems: "center",
+    gap: spacing.md,
+    marginTop: spacing.lg,
+    marginHorizontal: -spacing.xl, // chips use the full list width
+  },
+  listFooter: {
+    gap: spacing.lg,
+    marginTop: spacing.lg,
+  },
+  footerSection: {
+    gap: spacing.md,
+  },
+  addFade: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  // The one action that matters: full width, at the thumb
   addButton: {
     position: "absolute",
+    left: layout.gutter,
     right: layout.gutter,
-    width: 56,
-    height: 56,
+    height: ADD_BUTTON_HEIGHT,
     borderRadius: radius.full,
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    gap: spacing.sm,
+  },
+  addLabel: {
+    fontSize: 17,
+    fontWeight: "700",
   },
 });

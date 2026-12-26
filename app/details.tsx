@@ -1,6 +1,9 @@
 import Badge from "@/components/badge";
+import ConfirmDialog, { Confirmation } from "@/components/confirm.dialog";
 import DotGrid from "@/components/dot.grid";
 import EditModal from "@/components/edit.modal";
+import MomentCard from "@/components/moment.card";
+import PillButton from "@/components/pill.button";
 import {
   colorFor,
   layout,
@@ -8,20 +11,25 @@ import {
   spacing,
   surfaceFor,
   textStyles,
+  tint,
 } from "@/constants/theme";
 import { useCounterContext } from "@/context/counterContext";
 import { REMINDER_OPTIONS } from "@/services/notifications";
+import { formatNumber, momentsFor, orderForDay } from "@/utils/moments";
+import { bestRunMs, restartUpdates, runLabel, runLength } from "@/utils/runs";
 import { repeatLabel as labelForRepeat } from "@/utils/repeat";
+import { sinceCounter } from "@/utils/suggestions";
 import {
   counterProgress,
   dateRange,
   DAY_MS,
   formatCounterValue,
+  MILESTONES,
   splitDuration,
 } from "@/utils/time";
 import { format } from "date-fns";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -38,12 +46,46 @@ export default function Details() {
   const insets = useSafeAreaInsets();
   const s = surfaceFor(useTheme().dark);
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { counters, widgetCounterId, setWidgetCounterId } = useCounterContext();
+  const {
+    counters,
+    addCounter,
+    updateCounter,
+    widgetCounterId,
+    setWidgetCounterId,
+  } = useCounterContext();
   // Read from context (not route params) so edits show up immediately
   const counter = counters.find((c) => c.id === id);
 
   const [now, setNow] = useState(() => Date.now());
   const [isVisible, setIsVisible] = useState<boolean>(false);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+
+  // Shows another counter in place, so moving on doesn't stack screens
+  const showCounter = (nextId: string) => {
+    router.setParams({ id: nextId });
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  };
+
+  // A counter created from this screen is shown once it has reached the context
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  const shownCreatedId = useRef<string | null>(null);
+  const createdIsReady =
+    createdId !== null && counters.some((c) => c.id === createdId);
+  useEffect(() => {
+    if (!createdIsReady || !createdId) return;
+    if (shownCreatedId.current === createdId) return; // only the first time
+    shownCreatedId.current = createdId;
+    router.setParams({ id: createdId });
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [createdIsReady, createdId, router]);
+
+  // Facts read fine a minute stale, so they skip the per-second tick
+  const minute = Math.floor(now / 60_000) * 60_000;
+  const facts = useMemo(
+    () => (counter ? orderForDay(momentsFor(counter, minute), minute) : []),
+    [counter, minute]
+  );
 
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 1000);
@@ -89,6 +131,36 @@ export default function Details() {
         : 0;
   const showTimeline = !counter.completed && totalDays >= 2;
 
+  // The shelf of milestones a count-up has passed (the latest few), and what's next
+  const reached = isCountdown ? [] : MILESTONES.filter((m) => m <= elapsedDays);
+  const nextMilestone = isCountdown
+    ? undefined
+    : MILESTONES.find((m) => m > elapsedDays);
+
+  // A count-up's earlier runs (newest first) and the longest of them
+  const runs = isCountdown ? [] : [...(counter.runs ?? [])].reverse();
+  const bestMs = bestRunMs(counter);
+  const currentMs = Math.max(0, now - counter.createdAt);
+
+  const confirmRestart = () =>
+    setConfirmation({
+      title: `Start "${counter.name}" over?`,
+      message: `It counts from now again. This run of ${runLabel(currentMs)} stays in its history.`,
+      confirmLabel: "Start over",
+      onConfirm: () => {
+        updateCounter(counter.id, restartUpdates(counter));
+      },
+    });
+
+  // There's always somewhere to go from here: the counter after this one
+  const active = counters.filter((c) => !c.isArchived && !c.completed);
+  const following =
+    active[(active.findIndex((c) => c.id === counter.id) + 1) % active.length];
+  const nextCounter = following?.id === counter.id ? undefined : following;
+  const nextValue = nextCounter
+    ? formatCounterValue(nextCounter, now)
+    : undefined;
+
   const roundButton = (
     icon: string,
     label: string,
@@ -114,6 +186,7 @@ export default function Details() {
   return (
     <View style={[styles.container, { backgroundColor: s.background }]}>
       <ScrollView
+        ref={scrollRef}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
@@ -189,7 +262,36 @@ export default function Details() {
           </View>
         </View>
 
-        {showTimeline && (
+        {/* A finished countdown isn't the end: keep counting from it, or go again */}
+        {counter.completed && (
+          <View style={styles.actions}>
+            <PillButton
+              label="Count the days since"
+              onPress={async () =>
+                setCreatedId(await addCounter(sinceCounter(counter)))
+              }
+            />
+            <PillButton
+              variant="option"
+              label="Count down again"
+              onPress={() =>
+                router.push({
+                  pathname: "/add.modal",
+                  params: {
+                    name: counter.name,
+                    emoji: counter.emoji,
+                    color: counter.color,
+                    type: "countdown",
+                  },
+                })
+              }
+            />
+          </View>
+        )}
+
+        {/* A countdown's wait, or a count-up's milestones: the run up to the next one as
+            dots, then the ones already reached */}
+        {(showTimeline || reached.length > 0) && (
           <View
             style={[
               styles.card,
@@ -197,27 +299,130 @@ export default function Details() {
             ]}
           >
             <Text style={[textStyles.label, { color: s.muted }]}>
-              {isCountdown ? "The wait" : "Toward the next milestone"}
+              {isCountdown
+                ? "The wait"
+                : reached.length > 0
+                  ? `Milestones · ${reached.length} reached`
+                  : "Toward the first milestone"}
             </Text>
-            <DotGrid
-              totalDays={totalDays}
-              elapsedDays={elapsedDays}
-              color={accent}
-              emptyColor={s.track}
-            />
-            {progress && (
-              <Text style={[styles.caption, { color: s.text }]}>
-                {isCountdown
-                  ? `${Math.round(progress.fraction * 100)}% of the wait done`
-                  : progress.caption}
-              </Text>
+            {showTimeline && (
+              <DotGrid
+                totalDays={totalDays}
+                elapsedDays={elapsedDays}
+                color={accent}
+                emptyColor={s.track}
+              />
             )}
+            {isCountdown
+              ? progress && (
+                  <Text style={[styles.caption, { color: s.text }]}>
+                    {Math.round(progress.fraction * 100)}% of the wait done
+                  </Text>
+                )
+              : (reached.length > 0 || nextMilestone) && (
+                  <View style={styles.shelf}>
+                    {reached.slice(-8).map((m) => (
+                      <View
+                        key={m}
+                        style={[
+                          styles.milestone,
+                          { backgroundColor: tint(accent) },
+                        ]}
+                      >
+                        <Text style={[styles.milestoneText, { color: s.text }]}>
+                          {formatNumber(m)} days
+                        </Text>
+                      </View>
+                    ))}
+                    {nextMilestone && (
+                      <View
+                        style={[
+                          styles.milestone,
+                          styles.milestoneNext,
+                          { borderColor: s.muted },
+                        ]}
+                      >
+                        <Text
+                          style={[styles.milestoneText, { color: s.muted }]}
+                        >
+                          Next: {formatNumber(nextMilestone)} days
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                )}
           </View>
         )}
 
+        {!isCountdown && !counter.completed && (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: s.card, borderColor: s.border },
+            ]}
+          >
+            <View style={styles.runHeader}>
+              <View style={styles.runHeading}>
+                <Text style={[textStyles.label, { color: s.muted }]}>
+                  {runs.length > 0 ? `Run ${runs.length + 1}` : "This run"}
+                </Text>
+                <Text style={[styles.caption, { color: s.text }]}>
+                  {bestMs === 0
+                    ? "Start over any time. Each run is kept."
+                    : currentMs > bestMs
+                      ? `Your longest yet. Before: ${runLabel(bestMs)}`
+                      : `Best so far: ${runLabel(bestMs)}`}
+                </Text>
+              </View>
+              {!counter.isArchived && (
+                <PillButton
+                  size="sm"
+                  variant="option"
+                  label="Start over"
+                  onPress={confirmRestart}
+                />
+              )}
+            </View>
+            {runs.slice(0, 5).map((run) => (
+              <View
+                key={run.start}
+                style={[styles.runRow, { borderColor: s.border }]}
+              >
+                <Text style={[styles.meta, { color: s.muted }]}>
+                  {format(run.start, "MMM d, yyyy")} →{" "}
+                  {format(run.end, "MMM d, yyyy")}
+                </Text>
+                <Text style={[styles.runValue, { color: s.text }]}>
+                  {runLabel(runLength(run))}
+                  {runLength(run) === bestMs ? "  ★" : ""}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+
+        <MomentCard moments={facts} />
+
         {!counter.completed &&
-          (repeatLabel || reminderLabels.length > 0 || isOnWidget) && (
+          (repeatLabel ||
+            reminderLabels.length > 0 ||
+            isOnWidget ||
+            !isCountdown) && (
             <View style={styles.badges}>
+              {!isCountdown && (
+                <Badge
+                  icon={
+                    counter.markAlerts === false
+                      ? "bell-off-outline"
+                      : "bell-outline"
+                  }
+                  label={
+                    counter.markAlerts === false
+                      ? "Milestone alerts off"
+                      : "Milestone alerts"
+                  }
+                />
+              )}
               {repeatLabel && <Badge icon="repeat" label={repeatLabel} />}
               {reminderLabels.map((label) => (
                 <Badge key={label} icon="bell-outline" label={label} />
@@ -225,7 +430,49 @@ export default function Details() {
               {isOnWidget && <Badge icon="widgets-outline" label="On widget" />}
             </View>
           )}
+
+        {nextCounter && nextValue ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Next: ${nextCounter.name}`}
+            onPress={() => showCounter(nextCounter.id)}
+            style={({ pressed }) => [
+              styles.card,
+              styles.nextCard,
+              {
+                backgroundColor: pressed ? s.chip : s.card,
+                borderColor: s.border,
+              },
+            ]}
+          >
+            <View style={styles.nextText}>
+              <Text style={[textStyles.label, { color: s.muted }]}>Next</Text>
+              <Text
+                style={[styles.nextName, { color: s.text }]}
+                numberOfLines={1}
+              >
+                {nextCounter.name}
+                {nextCounter.emoji ? ` ${nextCounter.emoji}` : ""}
+              </Text>
+              <Text style={[styles.meta, { color: s.muted }]}>
+                {nextValue.value} {nextValue.label.toLowerCase()}
+              </Text>
+            </View>
+            <Icon source="arrow-right" size={20} color={s.text} />
+          </Pressable>
+        ) : (
+          <PillButton
+            variant="option"
+            label="Count something else"
+            onPress={() => router.push("/add.modal")}
+          />
+        )}
       </ScrollView>
+
+      <ConfirmDialog
+        confirmation={confirmation}
+        onClose={() => setConfirmation(null)}
+      />
 
       {isVisible && (
         <EditModal
@@ -314,5 +561,63 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: spacing.sm,
+  },
+  actions: {
+    gap: spacing.sm,
+  },
+  runHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+  },
+  runHeading: {
+    flex: 1,
+    gap: spacing.xs,
+  },
+  runRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.md,
+    paddingTop: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  runValue: {
+    fontSize: 14,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  shelf: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing.sm,
+  },
+  milestone: {
+    paddingHorizontal: spacing.md - spacing.xs,
+    paddingVertical: spacing.sm - 2, // optical: 30dp chip around 13px text
+    borderRadius: radius.full,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "transparent",
+  },
+  milestoneNext: {
+    borderStyle: "dashed",
+    borderWidth: 1,
+  },
+  milestoneText: {
+    fontSize: 13,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  nextCard: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  nextText: {
+    flex: 1,
+    gap: spacing.xs,
+  },
+  nextName: {
+    fontSize: 17,
+    fontWeight: "600",
   },
 });

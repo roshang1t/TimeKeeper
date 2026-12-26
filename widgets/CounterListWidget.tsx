@@ -29,6 +29,8 @@ export type CounterListItem = {
   color: string; // Accent hex (see colorFor)
   tintColor: string; // Soft accent behind the emoji (see tint)
   emoji: string; // "" for none
+  // Count-ups: upcoming marks (see widgetMarks), soonest first
+  marks: { at: number; label: string }[];
 };
 
 export type CounterListWidgetProps = {
@@ -36,7 +38,9 @@ export type CounterListWidgetProps = {
 };
 
 // Runs in the isolated widget runtime: everything it uses must be declared inside this function.
-// Each row: tinted emoji, the number with its unit, then the name.
+// Each row: tinted emoji, the number with its unit, then the name. The line under the name is
+// the date range, or the row's "moment" when it has one: a mark landing within a week for a
+// count-up, a different way of counting the wait for a countdown.
 const CounterListWidget = (
   props: CounterListWidgetProps,
   environment: WidgetEnvironment
@@ -69,6 +73,10 @@ const CounterListWidget = (
     "Dec",
   ];
 
+  const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+  // Calendar days from today to `t` (0 = today, 1 = tomorrow)
+  const dayGap = (t: number) => Math.round((midnight(t) - midnight(now)) / DAY_MS);
+
   // Same math as the single counter widget, recomputed on every render
   const describe = (item: CounterListItem) => {
     const isCountdown = item.type === "countdown";
@@ -87,10 +95,51 @@ const CounterListWidget = (
     }
     const date = new Date(target);
     const day = `${MONTHS[date.getMonth()]} ${date.getDate()}`;
-    const range = isCountdown ? `Today → ${day}` : `${day} → Today`;
+    let range = isCountdown ? `Today → ${day}` : `${day} → Today`;
     const diff = isCountdown ? target - now : now - target;
     const days = Math.floor(Math.max(0, diff) / DAY_MS);
     const hours = Math.floor(Math.max(0, diff) / HOUR_MS);
+    if (!isCountdown) {
+      const mark = (item.marks || []).find(
+        (m) => dayGap(m.at) >= 0 && dayGap(m.at) <= 7
+      );
+      if (mark) {
+        const gap = dayGap(mark.at);
+        const WEEKDAYS = [
+          "Sunday",
+          "Monday",
+          "Tuesday",
+          "Wednesday",
+          "Thursday",
+          "Friday",
+          "Saturday",
+        ];
+        const when =
+          gap === 0
+            ? "today"
+            : gap === 1
+              ? "tomorrow"
+              : gap === 7
+                ? "in a week"
+                : `on ${WEEKDAYS[new Date(mark.at).getDay()]}`;
+        // Labels arrive uppercase for the single widget: "100 HOURS" -> "100 hours"
+        const label = mark.label.toLowerCase();
+        range = `${label.charAt(0).toUpperCase()}${label.slice(1)} ${when}`;
+      }
+    } else if (diff > 0 && days >= 1) {
+      const sleeps = dayGap(target);
+      let weekends = Math.floor(sleeps / 7);
+      for (let i = 1; i <= sleeps % 7; i++) {
+        if ((new Date(now).getDay() + i) % 7 === 6) weekends++;
+      }
+      const facts = [range];
+      if (sleeps >= 2 && sleeps <= 60) facts.push(`${sleeps} sleeps to go`);
+      if (weekends >= 1 && sleeps <= 400) {
+        facts.push(weekends === 1 ? "1 weekend left" : `${weekends} weekends left`);
+      }
+      // A different one each day, the date range among them
+      range = facts[Math.round(midnight(now) / DAY_MS) % facts.length];
+    }
     // Same boundaries as the single counter widget: every hour on the first/last day, every 24h
     // otherwise, +1s. A finished countdown never changes again.
     const step = days === 0 ? HOUR_MS : DAY_MS;
@@ -124,7 +173,11 @@ const CounterListWidget = (
 
   const rows = props.items.map((item) => ({ item, ...describe(item) }));
   const upcoming = rows.map((r) => r.refreshAt).filter((t) => t > 0);
-  const refreshAt = upcoming.length > 0 ? Math.min(...upcoming) : 0;
+  // The moment lines go by calendar days, so also redraw just after midnight
+  const refreshAt =
+    upcoming.length > 0
+      ? Math.min(...upcoming, midnight(now) + DAY_MS + 1000)
+      : 0;
 
   // Glance ignores `spacedBy`, so every gap below is an explicit Spacer or padding.
   return (

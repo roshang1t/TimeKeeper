@@ -73,21 +73,36 @@ export type Surface = (typeof surfaces)["light"] | (typeof surfaces)["dark"];
 export const surfaceFor = (dark: boolean): Surface =>
   dark ? surfaces.dark : surfaces.light;
 
-// Paper theme colors for each scheme.
+// Paper theme colors for each scheme. Left alone, Paper's snackbar and menus take a purple
+// tint from its default primary color, so its raised and inverse surfaces are set here too.
+const paperColors = (s: Surface) => ({
+  primary: s.text,
+  secondary: palette.sky,
+  background: s.background,
+  surface: s.card,
+  onSurface: s.text,
+  onSurfaceVariant: s.muted,
+  outline: s.border,
+  error: s.danger,
+  // Snackbar
+  inverseSurface: s.inverse,
+  inverseOnSurface: s.onInverse,
+  inversePrimary: s.onInverse,
+  // Menus
+  elevation: {
+    level0: "transparent",
+    level1: s.card,
+    level2: s.chip,
+    level3: s.chip,
+    level4: s.chip,
+    level5: s.chip,
+  },
+});
+
 export const brand = {
-  light: {
-    primary: surfaces.light.text,
-    secondary: palette.sky,
-    background: surfaces.light.background,
-    surface: surfaces.light.card,
-  },
-  dark: {
-    primary: surfaces.dark.text,
-    secondary: palette.sky,
-    background: surfaces.dark.background,
-    surface: surfaces.dark.card,
-  },
-} as const;
+  light: paperColors(surfaces.light),
+  dark: paperColors(surfaces.dark),
+};
 
 // Every screen-level element (header, filters, section labels, cards) starts and ends
 // on the same gutter so left and right edges line up.
