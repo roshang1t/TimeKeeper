@@ -1,4 +1,5 @@
 import { Counter } from "@/types/counter";
+import { markLabel, marksFor } from "@/utils/moments";
 import { DEFAULT_REPEAT_DAYS } from "@/utils/repeat";
 import { addDays } from "date-fns";
 import * as Notifications from "expo-notifications";
@@ -10,11 +11,28 @@ export const REMINDER_OPTIONS: { minutes: number; label: string }[] = [
   { minutes: 7 * 24 * 60, label: "1 week before" },
 ];
 
+// Counters saved without a reminder choice
 export const DEFAULT_REMINDERS = [0];
+
+// What the add screen starts with: on the day, plus a heads-up the day before
+export const NEW_COUNTER_REMINDERS = [0, 24 * 60];
+
+// Count-ups get a notification at each of this many upcoming marks (milestones and
+// surprise numbers). They're one-shot, and topped up whenever the app starts.
+const MARKS_AHEAD = 2;
 
 // Custom intervals have no repeating OS trigger, so this many upcoming occurrences are scheduled
 // one-shot, and topped up whenever the counter rolls forward or the app starts.
 const CUSTOM_OCCURRENCES_AHEAD = 4;
+
+// Whether an active counter schedules anything: a countdown with reminders, or a count-up
+// with its mark alerts on. Decides when to ask for notification permission.
+export const wantsNotifications = (counter: Counter) =>
+  !counter.completed &&
+  !counter.isArchived &&
+  (counter.type === "countdown"
+    ? (counter.reminders ?? DEFAULT_REMINDERS).length > 0
+    : counter.markAlerts !== false);
 
 export async function ensureNotificationPermission(): Promise<boolean> {
   const { status } = await Notifications.getPermissionsAsync();
@@ -23,14 +41,65 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   return request.status === "granted";
 }
 
+// Reminders say how close it is ("Tomorrow.") rather than describing the notification
+// ("Coming up 1 day before"), and stay plain: the same words go out for a holiday and
+// for an exam.
+const REMINDER_BODIES: Record<number, string> = {
+  60: "One hour to go.",
+  [24 * 60]: "Tomorrow.",
+  [7 * 24 * 60]: "One week to go.",
+};
+
 function reminderBody(counter: Counter, minutes: number): string {
   if (minutes === 0) {
     return counter.repeat && counter.repeat !== "none"
-      ? "It's today!"
-      : "Countdown finished!";
+      ? "It's today."
+      : "It's time.";
   }
-  const label = REMINDER_OPTIONS.find((o) => o.minutes === minutes)?.label;
-  return `Coming up ${label ?? `in ${minutes} minutes`}.`;
+  return REMINDER_BODIES[minutes] ?? `${minutes} minutes to go.`;
+}
+
+// Worded plainly on purpose: a count-up can mark a loss as easily as a streak.
+const MARK_BODIES = [
+  (label: string) => `${label} today.`,
+  (label: string) => `${label}, to the minute.`,
+];
+
+const titleFor = (counter: Counter) =>
+  counter.emoji ? `${counter.name} ${counter.emoji}` : counter.name;
+
+// One notification for each of a count-up's next few marks, unless the counter has them off.
+async function scheduleMarkNotifications(counter: Counter): Promise<string[]> {
+  if (counter.markAlerts === false) return [];
+  const now = Date.now();
+  const upcoming = marksFor(counter)
+    .filter((mark) => mark.at > now)
+    .slice(0, MARKS_AHEAD);
+
+  const ids: string[] = [];
+  for (const mark of upcoming) {
+    const body = mark.best
+      ? `Past your best run of ${markLabel(mark)}.`
+      : MARK_BODIES[mark.value % MARK_BODIES.length](markLabel(mark));
+    try {
+      ids.push(
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: titleFor(counter),
+            body,
+            data: { counterId: counter.id, notificationType: "mark" },
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: new Date(mark.at),
+          },
+        })
+      );
+    } catch (error) {
+      console.error(`Failed to schedule a mark for ${counter.name}`, error);
+    }
+  }
+  return ids;
 }
 
 function buildTrigger(
@@ -71,12 +140,16 @@ function buildTrigger(
   }
 }
 
-// Schedules every reminder for an active countdown and returns the new notification IDs.
+// Schedules an active counter's notifications (a countdown's reminders, or a count-up's
+// next marks) and returns the new notification IDs.
 export async function scheduleCounterNotifications(
   counter: Counter
 ): Promise<string[]> {
-  if (counter.type !== "countdown" || counter.completed || counter.isArchived) {
+  if (counter.completed || counter.isArchived) {
     return [];
+  }
+  if (counter.type === "countup") {
+    return scheduleMarkNotifications(counter);
   }
 
   const targets =
@@ -98,7 +171,7 @@ export async function scheduleCounterNotifications(
         ids.push(
           await Notifications.scheduleNotificationAsync({
             content: {
-              title: counter.name,
+              title: titleFor(counter),
               body: reminderBody(counter, minutes),
               data: {
                 counterId: counter.id,

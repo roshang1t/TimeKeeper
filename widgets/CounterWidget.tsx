@@ -31,6 +31,9 @@ export type CounterWidgetProps = {
   color: string; // Accent hex (see colorFor)
   tintColor: string; // Soft accent behind the emoji (see tint)
   emoji: string; // "" for none
+  // Count-ups: upcoming marks (see widgetMarks), soonest first. The caption announces the
+  // one landing today or within a week.
+  marks: { at: number; label: string }[];
 };
 
 // Runs in the isolated widget runtime: everything it uses must be declared inside this function.
@@ -138,6 +141,9 @@ const CounterWidget = (
   ];
   const diff = isCountdown ? target - now : now - target;
   const days = Math.floor(Math.max(0, diff) / DAY_MS);
+  const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+  // Calendar days from today to `t` (0 = today, 1 = tomorrow)
+  const dayGap = (t: number) => Math.round((midnight(t) - midnight(now)) / DAY_MS);
   const hours = Math.floor(Math.max(0, diff) / HOUR_MS);
   const date = new Date(target);
   const day = `${MONTHS[date.getMonth()].toUpperCase()} ${date.getDate()}`;
@@ -154,7 +160,6 @@ const CounterWidget = (
     value = hours === 0 ? "<1" : String(hours);
     unit = hours <= 1 ? "HOUR" : "HOURS";
     // Under 24h can still be tomorrow (or yesterday): compare calendar days
-    const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
     const isSameDay = midnight(target) === midnight(now);
     if (isCountdown) tag = isSameDay ? "ENDS TODAY" : "ENDS TOMORROW";
     else tag = isSameDay ? "STARTED TODAY" : "SINCE YESTERDAY";
@@ -167,9 +172,14 @@ const CounterWidget = (
   let refreshAt = 0;
   if (!isCountdown) refreshAt = target + (steps + 1) * step + 1000;
   else if (diff > 0) refreshAt = target - steps * step + 1000;
+  // The caption goes by calendar days, so it also needs a redraw just after midnight
+  if (refreshAt > 0) {
+    refreshAt = Math.min(refreshAt, midnight(now) + DAY_MS + 1000);
+  }
 
   // Countdowns fill from creation to the target; count-ups fill toward their next milestone
-  // (same milestones as utils/time.ts).
+  // (same milestones as utils/time.ts). The caption under the bar is the widget's "moment":
+  // a mark landing soon for a count-up, a different way of counting the wait for a countdown.
   const MILESTONES = [
     7, 14, 30, 50, 100, 150, 200, 365, 500, 730, 1000, 1095, 1461, 1826, 2000,
     2500, 3000, 3650, 5000, 7300, 10000,
@@ -184,6 +194,22 @@ const CounterWidget = (
     ) {
       progress = (now - props.startedAt) / (target - props.startedAt);
     }
+    if (diff > 0 && days >= 1) {
+      const sleeps = dayGap(target);
+      let weekends = Math.floor(sleeps / 7);
+      for (let i = 1; i <= sleeps % 7; i++) {
+        if ((new Date(now).getDay() + i) % 7 === 6) weekends++;
+      }
+      const facts: string[] = [];
+      if (sleeps >= 2 && sleeps <= 60) facts.push(`${sleeps} SLEEPS TO GO`);
+      if (weekends >= 1 && sleeps <= 400) {
+        facts.push(weekends === 1 ? "1 WEEKEND LEFT" : `${weekends} WEEKENDS LEFT`);
+      }
+      // A different one each day
+      if (facts.length > 0) {
+        caption = facts[Math.round(midnight(now) / DAY_MS) % facts.length];
+      }
+    }
   } else {
     const elapsed = Math.max(0, diff) / DAY_MS;
     const next = MILESTONES.find((m) => m > elapsed);
@@ -191,6 +217,30 @@ const CounterWidget = (
       const previous = [...MILESTONES].reverse().find((m) => m <= elapsed) ?? 0;
       progress = (elapsed - previous) / (next - previous);
       caption = `NEXT: ${next} DAYS`;
+    }
+    const mark = (props.marks || []).find(
+      (m) => dayGap(m.at) >= 0 && dayGap(m.at) <= 7
+    );
+    if (mark) {
+      const gap = dayGap(mark.at);
+      const WEEKDAYS = [
+        "SUNDAY",
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY",
+        "SATURDAY",
+      ];
+      const when =
+        gap === 0
+          ? "TODAY"
+          : gap === 1
+            ? "TOMORROW"
+            : gap === 7
+              ? "IN A WEEK"
+              : `ON ${WEEKDAYS[new Date(mark.at).getDay()]}`;
+      caption = `${mark.label} ${when}`;
     }
   }
   const hasProgress = progress >= 0;
@@ -313,5 +363,6 @@ export default createWidget<CounterWidgetProps>(
     color: "#3B9EFF",
     tintColor: "#3B9EFF29",
     emoji: "",
+    marks: [],
   }
 );

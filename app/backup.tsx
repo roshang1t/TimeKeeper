@@ -1,3 +1,4 @@
+import ConfirmDialog, { Confirmation } from "@/components/confirm.dialog";
 import {
   layout,
   radius,
@@ -11,7 +12,6 @@ import { useRouter } from "expo-router";
 import React, { useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -31,6 +31,9 @@ export default function BackupScreen() {
     useCounterContext();
   // Which action is running, so its row shows a spinner and both rows ignore taps
   const [busy, setBusy] = useState<"backup" | "restore" | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const notify = (title: string, message: string) =>
+    setConfirmation({ title, message, confirmLabel: "OK", notice: true });
 
   const goBack = () =>
     router.canGoBack() ? router.back() : router.replace("/");
@@ -41,7 +44,7 @@ export default function BackupScreen() {
       await shareBackup({ counters, widgetCounterId, listWidgetFilter });
     } catch (e) {
       console.error("Failed to create backup", e);
-      Alert.alert("Backup failed", "The backup file couldn't be created.");
+      notify("Backup failed", "The backup file couldn't be created.");
     } finally {
       setBusy(null);
     }
@@ -51,10 +54,10 @@ export default function BackupScreen() {
     setBusy("restore");
     try {
       await restoreBackup(backup);
-      Alert.alert("Backup restored", `Restored ${plural(backup.counters.length)}.`);
+      notify("Backup restored", `Restored ${plural(backup.counters.length)}.`);
     } catch (e) {
       console.error("Failed to restore backup", e);
-      Alert.alert("Restore failed", "Your counters weren't changed.");
+      notify("Restore failed", "Your counters weren't changed.");
     } finally {
       setBusy(null);
     }
@@ -66,7 +69,7 @@ export default function BackupScreen() {
     try {
       backup = await pickBackup();
     } catch (e) {
-      Alert.alert(
+      notify(
         "Can't restore this file",
         e instanceof Error ? e.message : "The file couldn't be read."
       );
@@ -76,20 +79,18 @@ export default function BackupScreen() {
     }
     if (!backup) return;
 
-    Alert.alert(
-      "Restore backup?",
-      `This replaces the ${plural(counters.length)} on this phone with the ${plural(
-        backup.counters.length
+    const picked = backup;
+    setConfirmation({
+      title: "Restore backup?",
+      message: `This replaces the ${plural(counters.length)} on this phone with the ${plural(
+        picked.counters.length
       )} in the backup.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Restore",
-          style: "destructive",
-          onPress: () => applyRestore(backup),
-        },
-      ]
-    );
+      confirmLabel: "Restore",
+      destructive: true,
+      onConfirm: () => {
+        applyRestore(picked);
+      },
+    });
   };
 
   const row = (
@@ -207,6 +208,11 @@ export default function BackupScreen() {
           </Text>
         </View>
       </ScrollView>
+
+      <ConfirmDialog
+        confirmation={confirmation}
+        onClose={() => setConfirmation(null)}
+      />
     </View>
   );
 }

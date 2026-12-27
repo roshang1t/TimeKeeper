@@ -53,7 +53,7 @@ export function dateRange(
 }
 
 // Count-up streak milestones, in days.
-const MILESTONES = [
+export const MILESTONES = [
   7, 14, 30, 50, 100, 150, 200, 365, 500, 730, 1000, 1095, 1461, 1826, 2000,
   2500, 3000, 3650, 5000, 7300, 10000,
 ];

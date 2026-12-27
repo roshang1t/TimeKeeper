@@ -1,5 +1,6 @@
 import CountdownOptions from "@/components/countdown.options";
 import PillButton from "@/components/pill.button";
+import SuggestionChips from "@/components/suggestion.chips";
 import {
   layout,
   palette,
@@ -13,11 +14,13 @@ import {
 import { REMINDER_OPTIONS } from "@/services/notifications";
 import { CounterColor, RepeatInterval } from "@/types/counter";
 import { repeatLabel } from "@/utils/repeat";
+import { Suggestion } from "@/utils/suggestions";
 import React, { useEffect, useState } from "react";
 import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -79,6 +82,8 @@ interface CounterFormProps {
   onTypeChange?: (type: CounterType) => void; // Omit to hide the type toggle (editing)
   name: string;
   onNameChange: (name: string) => void;
+  suggestions?: Suggestion[]; // Ready-made counters offered under the name (adding only)
+  onSuggestionPick?: (suggestion: Suggestion) => void;
   emoji: string | undefined;
   onEmojiChange: (emoji: string | undefined) => void;
   color: CounterColor;
@@ -93,6 +98,8 @@ interface CounterFormProps {
   onRepeatChange: (repeat: RepeatInterval) => void;
   repeatDays: number;
   onRepeatDaysChange: (days: number) => void;
+  markAlerts: boolean; // Count-ups: notify at milestones and surprise numbers
+  onMarkAlertsChange: (on: boolean) => void;
   error: string;
   submitLabel: string;
   onSubmit: () => void;
@@ -265,6 +272,13 @@ export default function CounterForm(props: CounterFormProps) {
                 maxLength={60}
                 style={[styles.input, field, { color: s.text }]}
               />
+              {props.suggestions && props.suggestions.length > 0 && (
+                <SuggestionChips
+                  fillsForm
+                  suggestions={props.suggestions}
+                  onPick={(suggestion) => props.onSuggestionPick?.(suggestion)}
+                />
+              )}
             </View>
 
             <View style={styles.section}>
@@ -402,6 +416,48 @@ export default function CounterForm(props: CounterFormProps) {
                   />
                 </View>
               )}
+            </>
+          )}
+
+          {!isCountdown && (
+            <>
+              <View style={[styles.divider, { backgroundColor: s.border }]} />
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityLabel="Milestone alerts"
+                accessibilityState={{ checked: props.markAlerts }}
+                onPress={() => props.onMarkAlertsChange(!props.markAlerts)}
+                style={styles.row}
+              >
+                <View style={[styles.rowGlyph, { backgroundColor: s.chip }]}>
+                  <Icon
+                    source={
+                      props.markAlerts ? "bell-outline" : "bell-off-outline"
+                    }
+                    size={16}
+                    color={s.text}
+                  />
+                </View>
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowTitle, { color: s.text }]}>
+                    Milestone alerts
+                  </Text>
+                  <Text
+                    style={[styles.rowSummary, { color: s.muted }]}
+                    numberOfLines={1}
+                  >
+                    {props.markAlerts
+                      ? "At milestones and round numbers"
+                      : "Off"}
+                  </Text>
+                </View>
+                <Switch
+                  value={props.markAlerts}
+                  onValueChange={props.onMarkAlertsChange}
+                  trackColor={{ false: s.track, true: accent }}
+                  thumbColor="#FFFFFF"
+                />
+              </Pressable>
             </>
           )}
         </View>

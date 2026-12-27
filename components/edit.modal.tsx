@@ -34,6 +34,7 @@ export default function EditModal({ isVisible, onClose, counter }: modalProps) {
   const [repeatDays, setRepeatDays] = useState(
     counter.repeatDays ?? DEFAULT_REPEAT_DAYS
   );
+  const [markAlerts, setMarkAlerts] = useState(counter.markAlerts !== false);
   const [error, setError] = useState<string>("");
   const [openedAt] = useState(() => new Date());
 
@@ -58,6 +59,8 @@ export default function EditModal({ isVisible, onClose, counter }: modalProps) {
       updates.reminders = reminders;
       updates.repeat = repeat;
       updates.repeatDays = repeat === "custom" ? repeatDays : undefined;
+    } else {
+      updates.markAlerts = markAlerts;
     }
 
     updateCounter(counter.id, updates);
@@ -95,6 +98,8 @@ export default function EditModal({ isVisible, onClose, counter }: modalProps) {
           onRepeatChange={setRepeat}
           repeatDays={repeatDays}
           onRepeatDaysChange={setRepeatDays}
+          markAlerts={markAlerts}
+          onMarkAlertsChange={setMarkAlerts}
           error={error}
           submitLabel="Save changes"
           onSubmit={editCounter}

@@ -1,5 +1,11 @@
 // src/context/ThemeContext.tsx
-import React, { createContext, useState, useContext, useMemo } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -24,6 +30,15 @@ export const ThemeProvider = ({ children }: { children: React.ReactNode }) => {
   const systemScheme = useColorScheme(); // 'light', 'dark', or null
   // State to hold the manually selected theme ('light', 'dark') or null if following system
   const [manualTheme, setManualTheme] = useState<"light" | "dark" | null>(null);
+
+  // Pick up the theme chosen in an earlier session
+  useEffect(() => {
+    AsyncStorage.getItem("theme")
+      .then((stored) => {
+        if (stored === "light" || stored === "dark") setManualTheme(stored);
+      })
+      .catch((e) => console.error("Failed to load the saved theme", e));
+  }, []);
 
   // Determine the effective theme mode based on manual override or system setting
   const themeMode = useMemo(() => {
